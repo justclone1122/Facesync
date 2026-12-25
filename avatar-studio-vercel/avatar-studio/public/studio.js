@@ -1,4 +1,5 @@
 import {randomId,publish} from './rtc.js';
+import {drawRetargeted} from './portrait-warp.js';
 const $=s=>document.querySelector(s);
 const icons={
  studio:'<rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 21h8M12 18v3M8 9l3 3 5-5"/>',
@@ -56,17 +57,19 @@ document.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>{
 function range(id,out){const el=$(id), update=()=>{ $(out).textContent=el.value+'%';el.style.setProperty('--fill',100*(el.value-el.min)/(el.max-el.min)+'%')};el.oninput=update;update()}
 range('#smoothing','#smoothVal');range('#expression','#exprVal');
 $('#mirror').onclick=()=>{mirror=!mirror;$('#mirror').classList.toggle('on',mirror);$('#mirror').setAttribute('aria-checked',String(mirror));video.style.transform=mirror?'scaleX(-1)':'none';baseline=null};
-$('#calibrate').onclick=()=>{baseline=null;if(portrait){portrait.drive=null;portrait.base=null}toast(stream?'Face re-centered. Hold a neutral expression.':'Enable the camera to re-center.')};
+$('#calibrate').onclick=()=>{baseline=null;if(portrait)portrait.blend={};toast(stream?'Hold a neutral expression to re-center.':'Enable the camera to re-center.')};
 function selectAvatar(name){
  avatar=name;dirty=true;
  document.querySelectorAll('[data-avatar]').forEach(b=>b.classList.toggle('selected',b.dataset.avatar===name));
+ $('#addCard').classList.toggle('selected',name==='portrait');
  $('#sceneName').textContent=name==='portrait'?'My portrait':name[0].toUpperCase()+name.slice(1);
 }
 document.querySelectorAll('[data-avatar]').forEach(b=>{
  const c=b.querySelector('canvas'), g=c.getContext('2d');g.scale(c.width/960,c.height/540);MimicArt.draw(g,b.dataset.avatar);
  b.onclick=()=>selectAvatar(b.dataset.avatar);
 });
-$('#uploadBtn').onclick=$('#addCard').onclick=()=>$('#portrait').click();
+$('#uploadBtn').onclick=()=>$('#portrait').click();
+$('#addCard').onclick=()=>portrait?selectAvatar('portrait'):$('#portrait').click();
 async function getTracker(){
  if(tracker)return tracker;
  if(!trackerPromise)trackerPromise=(async()=>{
@@ -88,7 +91,7 @@ function setCameraUI(on){
 }
 function stopCamera(){
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;baseline=null;lastVideo=-1;setCameraUI(false);
- pose={x:0,y:0,roll:0,blink:0,mouth:0,smile:0};if(portrait){portrait.drive=null;portrait.base=null}
+ pose={x:0,y:0,roll:0,blink:0,mouth:0,smile:0};if(portrait)portrait.blend={};
  dirty=true;if(wakeLock){wakeLock.release().catch(()=>{});wakeLock=null}
 }
 $('#cameraBtn').onclick=async()=>{
@@ -106,19 +109,27 @@ $('#cameraBtn').onclick=async()=>{
    else {toast('Face model could not load. Check your internet connection.');stopCamera()}
  }finally{btn.disabled=false}
 };
-function faceFrame(points){
+function faceFrame(points,aspect=1){
+ points=points.map(p=>({x:p.x*aspect,y:p.y}));
  const a=points[33], b=points[263], n=points[1];
  const dx=b.x-a.x,dy=b.y-a.y,dist=Math.hypot(dx,dy)||1,angle=Math.atan2(dy,dx);
  const cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,co=Math.cos(angle),si=Math.sin(angle);
- return {dist,angle, normalized:points.map(p=>({x:((p.x-cx)*co+(p.y-cy)*si)/dist,y:(-(p.x-cx)*si+(p.y-cy)*co)/dist})),
-   yaw:(n.x-cx)/dist,pitch:(n.y-cy)/dist};
+ return {dist,angle,yaw:((n.x-cx)*co+(n.y-cy)*si)/dist,
+   pitch:(-(n.x-cx)*si+(n.y-cy)*co)/dist};
 }
 function track(now){
  if(!stream||!tracker||busy||video.readyState<2||video.currentTime===lastVideo)return;
  lastVideo=video.currentTime;
  const result=tracker.detectForVideo(video,now), pts=result.faceLandmarks?.[0];
- if(!pts){baseline=null;return}
- const f=faceFrame(pts);
+ if(!pts){
+   baseline=null;
+   if(portrait&&portrait.blend)for(const key in portrait.blend)portrait.blend[key]*=.8;
+   for(const key in pose)pose[key]*=.85;
+   $('#sceneStatus').innerHTML='<i></i> Face not detected';
+   return;
+ }
+ $('#sceneStatus').innerHTML='<i></i> Tracking face';
+ const f=faceFrame(pts,video.videoWidth/video.videoHeight||1);
  if(!baseline)baseline=f;
  const blend=Object.fromEntries((result.faceBlendshapes?.[0]?.categories||[]).map(c=>[c.categoryName,c.score]));
  const strength=Number($('#expression').value)/100;
@@ -133,9 +144,10 @@ function track(now){
  const k=1-Number($('#smoothing').value)/100*.88;
  for(const key in target)pose[key]+=(target[key]-pose[key])*k;
  if(portrait){
-   if(!portrait.drive)portrait.drive=f.normalized;
-   else portrait.drive=portrait.drive.map((p,i)=>({x:p.x+(f.normalized[i].x-p.x)*k,y:p.y+(f.normalized[i].y-p.y)*k}));
-   portrait.base=baseline.normalized;
+   portrait.blend ||= {};
+   for(const [key,value] of Object.entries(blend)){
+     portrait.blend[key]=(portrait.blend[key]||0)+(value-(portrait.blend[key]||0))*k;
+   }
  }
 }
 // Delaunay triangulation of the uploaded portrait's facial landmarks.
@@ -171,39 +183,28 @@ $('#portrait').onchange=async e=>{
    await model.setOptions({runningMode:'IMAGE'});
    const result=model.detect(image), pts=result.faceLandmarks?.[0];
    if(!pts)throw new Error('No face found in portrait');
-   const xy=pts.map(p=>({x:p.x*image.width,y:p.y*image.height}));
-   portrait={image,xy,frame:faceFrame(pts),triangles:triangulate(xy),drive:null,base:null};
+   const ratio=Math.min(1,1600/Math.max(image.width,image.height));
+   const resized=document.createElement('canvas');
+   resized.width=Math.round(image.width*ratio);resized.height=Math.round(image.height*ratio);
+   resized.getContext('2d').drawImage(image,0,0,resized.width,resized.height);
+   const xy=pts.map(p=>({x:p.x*resized.width,y:p.y*resized.height}));
+   const backdrop=document.createElement('canvas');backdrop.width=960;backdrop.height=540;
+   const bg=backdrop.getContext('2d'), cover=Math.max(1000/resized.width,580/resized.height);
+   bg.fillStyle='#17121e';bg.fillRect(0,0,960,540);bg.filter='blur(22px)';
+   bg.drawImage(resized,(960-resized.width*cover)/2,(540-resized.height*cover)/2,resized.width*cover,resized.height*cover);
+   bg.filter='none';bg.fillStyle='rgba(18,14,28,.28)';bg.fillRect(0,0,960,540);
+   portrait={image:resized,backdrop,xy,triangles:triangulate(xy),blend:{}};
    selectAvatar('portrait');$('#portraitHint').textContent='Portrait loaded. Enable the camera to animate it.';
    toast('Portrait loaded');
  }catch(err){toast(err.message==='No face found in portrait'?'No face found. Try a clear, front-facing portrait.':'Portrait model could not load. Check your internet connection.')}
  finally{if(tracker)await tracker.setOptions({runningMode:'VIDEO'});busy=false;lastVideo=-1;e.target.value=''}
 };
-function drawPortrait(){
- const {image,xy,triangles,drive,base}=portrait;
- const scale=Math.max(960/image.width,540/image.height), ox=(960-image.width*scale)/2,oy=(540-image.height*scale)/2;
- ctx.fillStyle='#17121e';ctx.fillRect(0,0,960,540);ctx.drawImage(image,ox,oy,image.width*scale,image.height*scale);
- if(!drive||!base)return;
- const strength=Number($('#expression').value)/100;
- const eyeDist=Math.hypot(xy[263].x-xy[33].x,xy[263].y-xy[33].y);
- const dest=xy.map((p,i)=>({x:p.x+(drive[i].x-base[i].x)*eyeDist*strength,y:p.y+(drive[i].y-base[i].y)*eyeDist*strength}));
- ctx.save();ctx.translate(ox,oy);ctx.scale(scale,scale);
- for(const [a,b,c] of triangles){
-   const s=[xy[a],xy[b],xy[c]], d=[dest[a],dest[b],dest[c]];
-   const x0=s[0].x,y0=s[0].y,x1=s[1].x,y1=s[1].y,x2=s[2].x,y2=s[2].y;
-   const den=x0*(y1-y2)+x1*(y2-y0)+x2*(y0-y1);if(Math.abs(den)<.01)continue;
-   const coeff=(v)=>[(v[0]*(y1-y2)+v[1]*(y2-y0)+v[2]*(y0-y1))/den,(v[0]*(x2-x1)+v[1]*(x0-x2)+v[2]*(x1-x0))/den,(v[0]*(x1*y2-x2*y1)+v[1]*(x2*y0-x0*y2)+v[2]*(x0*y1-x1*y0))/den];
-   const X=coeff(d.map(p=>p.x)),Y=coeff(d.map(p=>p.y));
-   ctx.save();ctx.beginPath();ctx.moveTo(d[0].x,d[0].y);ctx.lineTo(d[1].x,d[1].y);ctx.lineTo(d[2].x,d[2].y);ctx.closePath();ctx.clip();
-   ctx.transform(X[0],Y[0],X[1],Y[1],X[2],Y[2]);ctx.drawImage(image,0,0);ctx.restore();
- }
- ctx.restore();
-}
 function drawFrame(now){
  if(now-lastDraw<33)return;
  lastDraw=now;
  try{track(now)}catch(e){console.warn('Tracking frame skipped',e)}
  if(stream||dirty||stopOutput){
-   if(avatar==='portrait'&&portrait)drawPortrait();
+   if(avatar==='portrait'&&portrait)drawRetargeted(ctx,portrait,pose,portrait.blend,Number($('#expression').value)/100);
    else MimicArt.draw(ctx,avatar,pose);
    dirty=false;
  }
