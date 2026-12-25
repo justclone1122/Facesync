@@ -1,12 +1,13 @@
 // Shared signaling storage. Local development uses process memory.
 const memory = new Map();
 const viewers = new Map();
-const restUrl = process.env.UPSTASH_REDIS_REST_URL;
-const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+// Vercel's Upstash integration injects the REST credentials as KV_* variables.
+const restUrl = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
+const token = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
 const remote = Boolean(restUrl && token);
 function requireStore() {
   if (!remote && process.env.VERCEL) {
-    throw new Error('Configure UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN.');
+    throw new Error('Configure UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN, or connect Upstash for Redis.');
   }
 }
 async function redis(command) {
