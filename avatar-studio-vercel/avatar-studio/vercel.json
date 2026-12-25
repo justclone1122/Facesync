@@ -1,0 +1,6 @@
+{
+  "framework": null,
+  "rewrites": [
+    { "source": "/output", "destination": "/output.html" }
+  ]
+}

@@ -1,0 +1,217 @@
+import {randomId,publish} from './rtc.js';
+const $=s=>document.querySelector(s);
+const icons={
+ studio:'<rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 21h8M12 18v3M8 9l3 3 5-5"/>',
+ person:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
+ broadcast:'<circle cx="12" cy="12" r="2"/><path d="M8 8a6 6 0 0 0 0 8m8-8a6 6 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"/>',
+ help:'<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2c-2 1-2 2-2 3m0 3h.01"/>',
+ external:'<path d="M13 5h6v6m0-6-9 9"/><path d="M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5"/>',
+ layers:'<path d="m3 9 9-5 9 5-9 5-9-5Zm0 5 9 5 9-5"/>',
+ upload:'<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>',
+ camera:'<rect x="3" y="6" width="13" height="12" rx="3"/><path d="m16 10 5-3v10l-5-3"/>',
+ info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9h.01"/>',
+ sliders:'<path d="M5 5v14m7-14v14m7-14v14"/><path d="M2 9h6m1 6h6m1-6h6"/>',
+ copy:'<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>'
+};
+document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+icons[el.dataset.icon]+'</svg>');
+const canvas=$('#scene'), ctx=canvas.getContext('2d'), video=$('#video');
+let avatar='nova', stream=null, tracker=null, trackerPromise=null, portrait=null, busy=false;
+let pose={x:0,y:0,roll:0,blink:0,mouth:0,smile:0}, baseline=null, lastVideo=-1, mirror=true;
+let frameCount=0, fpsTime=performance.now(), toastTimer;
+let dirty=true,lastDraw=0,wakeLock=null;
+async function keepAwake(){
+ if(!stream||!navigator.wakeLock||document.visibilityState!=='visible')return;
+ try{wakeLock=await navigator.wakeLock.request('screen')}catch{}
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')keepAwake()});
+const pageUrl=new URL(location.href);
+let room=pageUrl.searchParams.get('room');
+if(!/^[a-zA-Z0-9_-]{12,80}$/.test(room||'')){
+ room=randomId();pageUrl.searchParams.set('room',room);history.replaceState(null,'',pageUrl);
+}
+const outputUrl=location.origin+'/output?room='+room;
+let stopOutput=null, outputStarting=false;
+$('#streamBtn').onclick=async()=>{
+ if(outputStarting)return;
+ if(stopOutput){stopOutput();stopOutput=null;$('#streamBtn').textContent='Start OBS stream';$('#outputStatus').textContent='Output stopped';return}
+ outputStarting=true;$('#streamBtn').disabled=true;
+ try{
+   stopOutput=await publish(canvas,room,msg=>$('#outputStatus').textContent=msg);
+   dirty=true;$('#streamBtn').textContent='Stop OBS stream';
+ }catch(e){toast(e.message);$('#outputStatus').textContent='Output unavailable'}
+ finally{outputStarting=false;$('#streamBtn').disabled=false}
+};
+$('#outputUrl').textContent=outputUrl;
+function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('show'),4000)}
+$('#openOutput').onclick=()=>window.open(outputUrl,'_blank','noopener');
+$('#copy').onclick=async()=>{try{await navigator.clipboard.writeText(outputUrl);toast('Output link copied')}catch{const t=document.createElement('textarea');t.value=outputUrl;document.body.append(t);t.select();document.execCommand('copy');t.remove();toast('Output link selected for copying')}};
+$('#helpDialog').querySelector('button').onclick=()=>$('#helpDialog').close();
+document.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>{
+ const dest=b.dataset.nav;
+ if(dest==='help'){$('#helpDialog').showModal();return}
+ document.querySelectorAll('[data-nav]').forEach(n=>n.classList.toggle('active',n===b));
+ const target=dest==='library'?$('#library'):dest==='output'?$('#obs'):$('.heading');
+ target.scrollIntoView({behavior:'smooth',block:'start'});
+});
+function range(id,out){const el=$(id), update=()=>{ $(out).textContent=el.value+'%';el.style.setProperty('--fill',100*(el.value-el.min)/(el.max-el.min)+'%')};el.oninput=update;update()}
+range('#smoothing','#smoothVal');range('#expression','#exprVal');
+$('#mirror').onclick=()=>{mirror=!mirror;$('#mirror').classList.toggle('on',mirror);$('#mirror').setAttribute('aria-checked',String(mirror));video.style.transform=mirror?'scaleX(-1)':'none';baseline=null};
+$('#calibrate').onclick=()=>{baseline=null;if(portrait){portrait.drive=null;portrait.base=null}toast(stream?'Face re-centered. Hold a neutral expression.':'Enable the camera to re-center.')};
+function selectAvatar(name){
+ avatar=name;dirty=true;
+ document.querySelectorAll('[data-avatar]').forEach(b=>b.classList.toggle('selected',b.dataset.avatar===name));
+ $('#sceneName').textContent=name==='portrait'?'My portrait':name[0].toUpperCase()+name.slice(1);
+}
+document.querySelectorAll('[data-avatar]').forEach(b=>{
+ const c=b.querySelector('canvas'), g=c.getContext('2d');g.scale(c.width/960,c.height/540);MimicArt.draw(g,b.dataset.avatar);
+ b.onclick=()=>selectAvatar(b.dataset.avatar);
+});
+$('#uploadBtn').onclick=$('#addCard').onclick=()=>$('#portrait').click();
+async function getTracker(){
+ if(tracker)return tracker;
+ if(!trackerPromise)trackerPromise=(async()=>{
+   const vision=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs');
+   const files=await vision.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm');
+   tracker=await vision.FaceLandmarker.createFromOptions(files,{
+     baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'},
+     runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true
+   });return tracker;
+ })().catch(e=>{trackerPromise=null;throw e});
+ return trackerPromise;
+}
+function setCameraUI(on){
+ video.style.display=on?'block':'none';$('#cameraEmpty').style.display=on?'none':'flex';
+ $('#camState').innerHTML='<i></i> '+(on?'ON':'OFF');
+ $('#camState').style.color=on?'#8ce5b9':'';
+ $('#cameraBtn').innerHTML=icons.camera.replace(/^/,'<svg viewBox="0 0 24 24">').replace(/$/,'</svg>')+' '+(on?'Disable camera':'Enable camera');
+ $('#sceneStatus').innerHTML='<i></i> '+(on?'Camera on':'Preview');
+}
+function stopCamera(){
+ if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;baseline=null;lastVideo=-1;setCameraUI(false);
+ pose={x:0,y:0,roll:0,blink:0,mouth:0,smile:0};if(portrait){portrait.drive=null;portrait.base=null}
+ dirty=true;if(wakeLock){wakeLock.release().catch(()=>{});wakeLock=null}
+}
+$('#cameraBtn').onclick=async()=>{
+ if(stream){stopCamera();return}
+ if(!navigator.mediaDevices?.getUserMedia){toast('Camera requires HTTPS or localhost. Open the studio using a secure link.');return}
+ const btn=$('#cameraBtn');btn.disabled=true;
+ try{
+   stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:false});
+   video.srcObject=stream;video.style.transform=mirror?'scaleX(-1)':'none';await video.play();setCameraUI(true);
+   keepAwake();
+   $('#fps').textContent='Loading tracker…';
+   await getTracker();baseline=null;
+ }catch(e){
+   if(!stream)toast('Camera access was unavailable. Check your browser permissions.');
+   else {toast('Face model could not load. Check your internet connection.');stopCamera()}
+ }finally{btn.disabled=false}
+};
+function faceFrame(points){
+ const a=points[33], b=points[263], n=points[1];
+ const dx=b.x-a.x,dy=b.y-a.y,dist=Math.hypot(dx,dy)||1,angle=Math.atan2(dy,dx);
+ const cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,co=Math.cos(angle),si=Math.sin(angle);
+ return {dist,angle, normalized:points.map(p=>({x:((p.x-cx)*co+(p.y-cy)*si)/dist,y:(-(p.x-cx)*si+(p.y-cy)*co)/dist})),
+   yaw:(n.x-cx)/dist,pitch:(n.y-cy)/dist};
+}
+function track(now){
+ if(!stream||!tracker||busy||video.readyState<2||video.currentTime===lastVideo)return;
+ lastVideo=video.currentTime;
+ const result=tracker.detectForVideo(video,now), pts=result.faceLandmarks?.[0];
+ if(!pts){baseline=null;return}
+ const f=faceFrame(pts);
+ if(!baseline)baseline=f;
+ const blend=Object.fromEntries((result.faceBlendshapes?.[0]?.categories||[]).map(c=>[c.categoryName,c.score]));
+ const strength=Number($('#expression').value)/100;
+ const target={
+   x:Math.max(-32,Math.min(32,(f.yaw-baseline.yaw)*170))*(mirror?-1:1),
+   y:Math.max(-15,Math.min(15,(f.pitch-baseline.pitch)*90)),
+   roll:(f.angle-baseline.angle)*(mirror?-1:1),
+   blink:((blend.eyeBlinkLeft||0)+(blend.eyeBlinkRight||0))/2*strength,
+   mouth:(blend.jawOpen||0)*strength,
+   smile:((blend.mouthSmileLeft||0)+(blend.mouthSmileRight||0))/2*strength
+ };
+ const k=1-Number($('#smoothing').value)/100*.88;
+ for(const key in target)pose[key]+=(target[key]-pose[key])*k;
+ if(portrait){
+   if(!portrait.drive)portrait.drive=f.normalized;
+   else portrait.drive=portrait.drive.map((p,i)=>({x:p.x+(f.normalized[i].x-p.x)*k,y:p.y+(f.normalized[i].y-p.y)*k}));
+   portrait.base=baseline.normalized;
+ }
+}
+// Delaunay triangulation of the uploaded portrait's facial landmarks.
+function triangulate(points){
+ const n=points.length, p=points.concat([{x:-10000,y:-10000},{x:20000,y:-10000},{x:0,y:20000}]);
+ function tri(a,b,c){
+   const A=p[a],B=p[b],C=p[c], d=2*(A.x*(B.y-C.y)+B.x*(C.y-A.y)+C.x*(A.y-B.y));
+   if(Math.abs(d)<1e-9)return null;
+   const aa=A.x*A.x+A.y*A.y,bb=B.x*B.x+B.y*B.y,cc=C.x*C.x+C.y*C.y;
+   const x=(aa*(B.y-C.y)+bb*(C.y-A.y)+cc*(A.y-B.y))/d;
+   const y=(aa*(C.x-B.x)+bb*(A.x-C.x)+cc*(B.x-A.x))/d;
+   return {v:[a,b,c],x,y,r:(x-A.x)**2+(y-A.y)**2};
+ }
+ let ts=[tri(n,n+1,n+2)];
+ for(let i=0;i<n;i++){
+   const edges=new Map(), keep=[];
+   for(const t of ts){
+     if((p[i].x-t.x)**2+(p[i].y-t.y)**2<=t.r){
+       for(let j=0;j<3;j++){const a=t.v[j],b=t.v[(j+1)%3],key=Math.min(a,b)+','+Math.max(a,b);if(edges.has(key))edges.delete(key);else edges.set(key,[a,b])}
+     }else keep.push(t);
+   }
+   for(const [a,b] of edges.values()){const t=tri(a,b,i);if(t)keep.push(t)}
+   ts=keep;
+ }
+ return ts.filter(t=>t.v.every(i=>i<n)).map(t=>t.v);
+}
+$('#portrait').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ busy=true;toast('Loading portrait model…');
+ try{
+   const model=await getTracker(), image=new Image(), url=URL.createObjectURL(file);
+   try{image.src=url;await image.decode()}finally{URL.revokeObjectURL(url)}
+   await model.setOptions({runningMode:'IMAGE'});
+   const result=model.detect(image), pts=result.faceLandmarks?.[0];
+   if(!pts)throw new Error('No face found in portrait');
+   const xy=pts.map(p=>({x:p.x*image.width,y:p.y*image.height}));
+   portrait={image,xy,frame:faceFrame(pts),triangles:triangulate(xy),drive:null,base:null};
+   selectAvatar('portrait');$('#portraitHint').textContent='Portrait loaded. Enable the camera to animate it.';
+   toast('Portrait loaded');
+ }catch(err){toast(err.message==='No face found in portrait'?'No face found. Try a clear, front-facing portrait.':'Portrait model could not load. Check your internet connection.')}
+ finally{if(tracker)await tracker.setOptions({runningMode:'VIDEO'});busy=false;lastVideo=-1;e.target.value=''}
+};
+function drawPortrait(){
+ const {image,xy,triangles,drive,base}=portrait;
+ const scale=Math.max(960/image.width,540/image.height), ox=(960-image.width*scale)/2,oy=(540-image.height*scale)/2;
+ ctx.fillStyle='#17121e';ctx.fillRect(0,0,960,540);ctx.drawImage(image,ox,oy,image.width*scale,image.height*scale);
+ if(!drive||!base)return;
+ const strength=Number($('#expression').value)/100;
+ const eyeDist=Math.hypot(xy[263].x-xy[33].x,xy[263].y-xy[33].y);
+ const dest=xy.map((p,i)=>({x:p.x+(drive[i].x-base[i].x)*eyeDist*strength,y:p.y+(drive[i].y-base[i].y)*eyeDist*strength}));
+ ctx.save();ctx.translate(ox,oy);ctx.scale(scale,scale);
+ for(const [a,b,c] of triangles){
+   const s=[xy[a],xy[b],xy[c]], d=[dest[a],dest[b],dest[c]];
+   const x0=s[0].x,y0=s[0].y,x1=s[1].x,y1=s[1].y,x2=s[2].x,y2=s[2].y;
+   const den=x0*(y1-y2)+x1*(y2-y0)+x2*(y0-y1);if(Math.abs(den)<.01)continue;
+   const coeff=(v)=>[(v[0]*(y1-y2)+v[1]*(y2-y0)+v[2]*(y0-y1))/den,(v[0]*(x2-x1)+v[1]*(x0-x2)+v[2]*(x1-x0))/den,(v[0]*(x1*y2-x2*y1)+v[1]*(x2*y0-x0*y2)+v[2]*(x0*y1-x1*y0))/den];
+   const X=coeff(d.map(p=>p.x)),Y=coeff(d.map(p=>p.y));
+   ctx.save();ctx.beginPath();ctx.moveTo(d[0].x,d[0].y);ctx.lineTo(d[1].x,d[1].y);ctx.lineTo(d[2].x,d[2].y);ctx.closePath();ctx.clip();
+   ctx.transform(X[0],Y[0],X[1],Y[1],X[2],Y[2]);ctx.drawImage(image,0,0);ctx.restore();
+ }
+ ctx.restore();
+}
+function drawFrame(now){
+ if(now-lastDraw<33)return;
+ lastDraw=now;
+ try{track(now)}catch(e){console.warn('Tracking frame skipped',e)}
+ if(stream||dirty||stopOutput){
+   if(avatar==='portrait'&&portrait)drawPortrait();
+   else MimicArt.draw(ctx,avatar,pose);
+   dirty=false;
+ }
+ frameCount++;
+ if(now-fpsTime>1000){$('#fps').textContent=stream?'Tracking · '+Math.round(frameCount*1000/(now-fpsTime))+' fps':'Preview ready';fpsTime=now;frameCount=0}
+}
+function render(now){drawFrame(now);requestAnimationFrame(render)}
+// Browsers may suspend animation callbacks when the studio tab is hidden.
+setInterval(()=>{if(document.hidden&&stopOutput)drawFrame(performance.now())},100);
+window.addEventListener('pagehide',()=>{stopCamera();if(stopOutput)stopOutput()});
+requestAnimationFrame(render);

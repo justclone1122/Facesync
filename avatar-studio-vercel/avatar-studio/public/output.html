@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mimic Studio · OBS Output</title>
+<style>html,body{margin:0;width:100%;height:100%;background:#111016;overflow:hidden}video{width:100%;height:100%;object-fit:contain}p{color:#aaa5b7;font:16px system-ui;text-align:center;position:absolute;inset:45% 0 auto;margin:0}p[hidden]{display:none}</style></head>
+<body><p id="waiting">Waiting for studio</p><video id="feed" autoplay muted playsinline></video><button id="play" hidden>Play video</button>
+<style>#play{position:absolute;top:55%;left:50%;transform:translateX(-50%);padding:8px 16px;border:0;border-radius:8px;background:#7551ca;color:white;cursor:pointer}#play[hidden]{display:none}</style>
+<script type="module">
+import {watch} from './rtc.js';
+const feed=document.querySelector('#feed'), waiting=document.querySelector('#waiting');
+const play=document.querySelector('#play');
+feed.onloadeddata=()=>{waiting.hidden=true;play.hidden=true};
+feed.onpause=()=>{if(feed.srcObject)play.hidden=false};
+play.onclick=()=>feed.play().then(()=>{play.hidden=true;waiting.hidden=true}).catch(()=>{});
+const room=new URL(location.href).searchParams.get('room');
+let stop;
+if(!room||!/^[a-zA-Z0-9_-]{12,80}$/.test(room))waiting.textContent='Copy the OBS link from your studio.';
+else {
+  try{stop=await watch(room,feed,msg=>{waiting.hidden=!msg;waiting.textContent=msg||'';if(msg==='Press play to view')play.hidden=false})}
+  catch(e){waiting.textContent=e.message}
+}
+window.addEventListener('pagehide',()=>{if(stop)stop()});
+</script></body></html>
