@@ -38,6 +38,12 @@
 <div class="control"><div><label for="expression">Expression strength</label><output id="exprVal">100%</output></div><input id="expression" type="range" min="0" max="150" value="100"></div>
 <div class="toggleline"><div><b>Mirror camera</b><small>Match your selfie view</small></div><button class="switch on" id="mirror" role="switch" aria-checked="true" aria-label="Mirror camera"></button></div>
 <button class="textbutton calibrate" id="calibrate">Re-center face</button>
+<div class="cloudcontrol">
+<b>Cloud AI rendering</b><small>Send your portrait and camera frames to your GPU service for neural animation.</small>
+<input id="renderCode" type="password" placeholder="Renderer access code" autocomplete="off" aria-label="Renderer access code">
+<button class="primary" id="cloudBtn">Start cloud rendering</button>
+<small id="cloudStatus" role="status">Local 2D rendering</small>
+</div>
 </section>
 <section class="panel obs" id="obs"><div class="sectiontitle"><span class="iconbox" data-icon="broadcast"></span><div><h2>OBS output</h2><small>Browser source</small></div></div>
 <div class="urlrow"><code id="outputUrl">/output</code><button id="copy" title="Copy output URL" aria-label="Copy output URL"><span data-icon="copy"></span></button></div><div class="obsfoot"><i></i> <span id="outputStatus">Output stopped</span></div>

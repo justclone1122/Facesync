@@ -16,4 +16,7 @@ main{padding:30px 36px 18px;width:100%;max-width:1600px;margin:auto;align-self:f
  .camera{aspect-ratio:16/8;margin:12px 0 9px}.primary{min-height:44px}.cards{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.avatarcard{padding:3px}.avatarcard>span{font-size:10px;padding:5px 2px 2px}.avatarcard i{width:13px;height:13px;font-size:9px}.addcard{min-height:60px}
 }
 .calibrate{margin-top:13px;width:100%;min-height:34px}
+.cloudcontrol{border-top:1px solid var(--line);margin-top:16px;padding-top:14px;display:flex;flex-direction:column;gap:8px}
+.cloudcontrol small{font-size:11px;line-height:1.4;color:var(--muted)}
+.cloudcontrol input{background:#15131c;border:1px solid var(--line);border-radius:8px;padding:9px;color:inherit;width:100%}
 .outputbutton{margin-top:12px;font-size:12px}
