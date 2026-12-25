@@ -14,6 +14,7 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const smooth=(a,b,v)=>{const t=clamp((v-a)/(b-a),0,1);return t*t*(3-2*t)};
 export function drawRetargeted(ctx, portrait, pose, blend={}, strength=1) {
   const {image,backdrop,xy,triangles}=portrait;
+  const faceCount=portrait.faceCount||478;
   const scale=Math.min(960/image.width,540/image.height);
   const ox=(960-image.width*scale)/2, oy=(540-image.height*scale)/2;
   if(backdrop)ctx.drawImage(backdrop,0,0);
@@ -38,9 +39,9 @@ export function drawRetargeted(ctx, portrait, pose, blend={}, strength=1) {
     width:Math.abs(points[b].x-points[a].x)
   }));
   const dest=points.map((p,i)=>{
-    if(boundary.has(i))return xy[i];
     let dx=0,dy=0;
     const mx=(p.x-mouth.x)/width, my=(p.y-mouth.y)/width;
+    if(i<faceCount&&!boundary.has(i)){
     // Jaw influence fades before the face outline.
     const mouthWeight=Math.exp(-2.4*mx*mx-3.2*my*my);
     const lowerWeight=smooth(-.18,.22,my)*(1-smooth(.65,1.4,my)) * Math.exp(-1.6*mx*mx);
@@ -67,13 +68,18 @@ export function drawRetargeted(ctx, portrait, pose, blend={}, strength=1) {
       const bw=Math.exp(-5*ex*ex-9*((p.y-browY)/eye.width)**2);
       dy-=eye.width*.18*bw*Math.max(brow[e],c('browInnerUp'));
     }
-    // Small, bounded pose changes preserve the portrait's proportions.
-    const center={x:.5,y:(mouth.y+chin.y)/2};
-    const radius=((p.x-center.x)/.65)**2+((p.y-center.y)/.9)**2;
-    const mask=1-smooth(.35,1.5,radius);
-    dx+=clamp(pose.x/170,-.12,.12)*mask*.35;
-    dy+=clamp(pose.y/90,-.12,.12)*mask*.25;
-    const roll=clamp(pose.roll||0,-.16,.16)*mask*.45;
+    }
+    // Move the face, hair and nearby pixels together. Fade into the background.
+    const center={x:.5,y:.12};
+    const radius=((p.x-center.x)/.95)**2+((p.y-center.y)/1.4)**2;
+    const edge=Math.min(xy[i].x,xy[i].y,image.width-xy[i].x,image.height-xy[i].y);
+    const mask=(1-smooth(.65,2.45,radius))*smooth(0,distance*.2,edge);
+    const yaw=clamp((pose.x||0)/170,-.19,.19);
+    dx+=(clamp(pose.headX||0,-.45,.45)*.78+yaw*.55-(p.x-.5)*Math.abs(yaw)*.17)*mask;
+    dy+=clamp(pose.headY||0,-.4,.4)*.78*mask;
+    const zoom=clamp(pose.headScale||0,-.2,.2)*.65*mask;
+    dx+=(p.x-center.x)*zoom;dy+=(p.y-center.y)*zoom;
+    const roll=clamp(pose.roll||0,-.45,.45)*mask*.85;
     dx-=(p.y-center.y)*roll;dy+=(p.x-center.x)*roll;
     return {x:xy[i].x+distance*(dx*ux+dy*vx),y:xy[i].y+distance*(dx*uy+dy*vy)};
   });
@@ -110,12 +116,56 @@ export function drawRetargeted(ctx, portrait, pose, blend={}, strength=1) {
       ctx.quadraticCurveTo(p.x,p.y,(p.x+n.x)/2,(p.y+n.y)/2);
     }
     ctx.closePath();ctx.save();ctx.clip();
-    ctx.fillStyle='#392329';ctx.fillRect(0,0,image.width,image.height);
-    const top=dest[13],bottom=dest[14];
-    ctx.fillStyle='#ded0c4';ctx.beginPath();
-    ctx.ellipse(top.x+vx*width*distance*.025,top.y+vy*width*distance*.025,
-      width*distance*.32,width*distance*.055,Math.atan2(uy,ux),0,Math.PI*2);ctx.fill();
+    const top=dest[13],bottom=dest[14], w=width*distance;
+    const h=Math.max(1,(bottom.x-top.x)*vx+(bottom.y-top.y)*vy);
+    ctx.translate(top.x,top.y);ctx.rotate(Math.atan2(uy,ux));
+    const cavity=ctx.createLinearGradient(0,0,0,h);
+    cavity.addColorStop(0,'#21121a');cavity.addColorStop(.55,'#44232c');cavity.addColorStop(1,'#733d49');
+    ctx.fillStyle=cavity;ctx.fillRect(-w, -h,w*2,h*3);
+    const tongue=c('tongueOut'), tx=(c('mouthLeft')-c('mouthRight'))*w*.12;
+    if(jaw>.22||tongue>.1){
+      const ty=h*(.83-.2*tongue), tw=w*(.32+.06*tongue);
+      const pink=ctx.createLinearGradient(0,ty-h*.32,0,ty+h*.26);
+      pink.addColorStop(0,'#a45060');pink.addColorStop(.55,'#ce7882');pink.addColorStop(1,'#a24d60');
+      ctx.fillStyle=pink;ctx.beginPath();ctx.moveTo(tx-tw,ty+h*.18);
+      ctx.bezierCurveTo(tx-tw,ty-h*.25,tx-tw*.35,ty-h*.34,tx,ty-h*.25);
+      ctx.bezierCurveTo(tx+tw*.35,ty-h*.34,tx+tw,ty-h*.25,tx+tw,ty+h*.18);
+      ctx.quadraticCurveTo(tx,ty+h*.5,tx-tw,ty+h*.18);ctx.fill();
+      ctx.strokeStyle='rgba(115,49,64,.45)';ctx.lineWidth=Math.max(.6,w*.012);
+      ctx.beginPath();ctx.moveTo(tx,ty-h*.17);ctx.quadraticCurveTo(tx-w*.015,ty,tx,ty+h*.14);ctx.stroke();
+    }
+    // Individual shaded upper teeth follow the lip arch.
+    const toothH=Math.min(h*.38,w*.15), widths=[.095,.12,.15,.15,.12,.095];
+    let x=-widths.reduce((a,b)=>a+b,0)*w/2;
+    const enamel=ctx.createLinearGradient(0,-h*.08,0,toothH*1.15);
+    enamel.addColorStop(0,'#b6a397');enamel.addColorStop(.34,'#eee1ce');enamel.addColorStop(1,'#d3c6b6');
+    ctx.fillStyle=enamel;ctx.strokeStyle='rgba(130,105,94,.45)';ctx.lineWidth=Math.max(.35,w*.004);
+    for(const fraction of widths){
+      const tw=fraction*w, arch=Math.pow((x+tw/2)/(w*.45),2)*h*.10;
+      const bottomY=toothH*(1-.19*Math.abs((x+tw/2)/(w*.42)))+arch;
+      ctx.beginPath();ctx.moveTo(x,arch-h*.12);ctx.lineTo(x+tw,arch-h*.12);
+      ctx.lineTo(x+tw*.97,bottomY-toothH*.12);
+      ctx.quadraticCurveTo(x+tw*.5,bottomY+toothH*.08,x+tw*.03,bottomY-toothH*.12);
+      ctx.closePath();ctx.fill();ctx.stroke();x+=tw;
+    }
     ctx.restore();
+    const protrusion=c('tongueOut');
+    if(protrusion>.25&&jaw>.3){
+      const base=dest[13], low=dest[17], w=width*distance;
+      const depth=Math.max(1,(low.x-base.x)*vx+(low.y-base.y)*vy);
+      const amount=smooth(.25,.9,protrusion);
+      ctx.save();ctx.translate(base.x,base.y);ctx.rotate(Math.atan2(uy,ux));
+      const tip=depth+w*.20*amount, half=w*(.19+.055*amount);
+      const pink=ctx.createLinearGradient(0,depth*.4,0,tip);
+      pink.addColorStop(0,'#834152');pink.addColorStop(.55,'#c46b79');pink.addColorStop(1,'#af5969');
+      ctx.fillStyle=pink;ctx.beginPath();ctx.moveTo(-half,depth*.47);
+      ctx.bezierCurveTo(-half*1.08,depth*.8,-half,tip,0,tip);
+      ctx.bezierCurveTo(half,tip,half*1.08,depth*.8,half,depth*.47);
+      ctx.quadraticCurveTo(0,depth*.36,-half,depth*.47);ctx.fill();
+      ctx.strokeStyle='rgba(110,42,57,.42)';ctx.lineWidth=Math.max(.5,w*.009);
+      ctx.beginPath();ctx.moveTo(0,depth*.57);ctx.quadraticCurveTo(-w*.012,depth*.85,0,tip-w*.035);ctx.stroke();
+      ctx.restore();
+    }
   }
   ctx.restore();
 }

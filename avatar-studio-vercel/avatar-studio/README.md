@@ -1,6 +1,6 @@
 # Mimic Studio
 
-A mobile camera-driven avatar studio with a shareable OBS Browser source. The phone renders an illustrated avatar or a warped portrait. WebRTC carries the rendered video to OBS. Vercel Functions exchange connection descriptions through Upstash Redis.
+A mobile camera-driven avatar studio with a shareable OBS Browser source. The phone renders an illustrated avatar or a portrait animated with mouth, eye, brow, and limited head-pose adjustments. WebRTC carries the rendered video to OBS. Vercel Functions exchange connection descriptions through Upstash Redis.
 
 ## Deploy on Vercel
 
@@ -32,6 +32,10 @@ With Node.js 20 or later, run `npm start` and open `http://localhost:4173`. Loca
 
 ## Limitations
 
-Face tracking uses MediaPipe assets downloaded from external hosts on first use. The portrait mode uses a 2D landmark mesh and cannot reconstruct hidden parts of the face. Actual performance depends on the phone and browser. Keep the phone awake and the studio in the foreground while streaming. Use portraits with the subject's permission.
+Face tracking uses MediaPipe assets downloaded from external hosts on first use. Portrait animation retargets expression scores onto the uploaded face using a 2D landmark mesh. It cannot reconstruct hidden parts of the face or create a fully photorealistic 3D head turn. Actual performance depends on the phone and browser. Keep the phone awake and the studio in the foreground while streaming. Use portraits with the subject's permission.
+
+## Updating an existing deployment
+
+Copy the updated `public/studio.js` and `public/portrait-warp.js` into the corresponding `public/` folder in your repository. Commit the changes and redeploy on Vercel. Refresh the studio page before uploading the portrait again. Existing Redis environment variables can remain unchanged.
 
 The app is a prototype with room links, no account system, and no recording. Anyone with a room link can join its output. For public multi-user use, add an application access system and a production TURN credential service.

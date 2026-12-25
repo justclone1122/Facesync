@@ -17,7 +17,7 @@ const icons={
 document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+icons[el.dataset.icon]+'</svg>');
 const canvas=$('#scene'), ctx=canvas.getContext('2d'), video=$('#video');
 let avatar='nova', stream=null, tracker=null, trackerPromise=null, portrait=null, busy=false;
-let pose={x:0,y:0,roll:0,blink:0,mouth:0,smile:0}, baseline=null, lastVideo=-1, mirror=true;
+let pose={x:0,y:0,roll:0,headX:0,headY:0,headScale:0,blink:0,mouth:0,smile:0}, baseline=null, lastVideo=-1, mirror=true;
 let frameCount=0, fpsTime=performance.now(), toastTimer;
 let dirty=true,lastDraw=0,wakeLock=null;
 async function keepAwake(){
@@ -91,7 +91,7 @@ function setCameraUI(on){
 }
 function stopCamera(){
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;baseline=null;lastVideo=-1;setCameraUI(false);
- pose={x:0,y:0,roll:0,blink:0,mouth:0,smile:0};if(portrait)portrait.blend={};
+ pose={x:0,y:0,roll:0,headX:0,headY:0,headScale:0,blink:0,mouth:0,smile:0};if(portrait)portrait.blend={};
  dirty=true;if(wakeLock){wakeLock.release().catch(()=>{});wakeLock=null}
 }
 $('#cameraBtn').onclick=async()=>{
@@ -114,7 +114,7 @@ function faceFrame(points,aspect=1){
  const a=points[33], b=points[263], n=points[1];
  const dx=b.x-a.x,dy=b.y-a.y,dist=Math.hypot(dx,dy)||1,angle=Math.atan2(dy,dx);
  const cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,co=Math.cos(angle),si=Math.sin(angle);
- return {dist,angle,yaw:((n.x-cx)*co+(n.y-cy)*si)/dist,
+ return {dist,angle,cx,cy,yaw:((n.x-cx)*co+(n.y-cy)*si)/dist,
    pitch:(-(n.x-cx)*si+(n.y-cy)*co)/dist};
 }
 function track(now){
@@ -137,6 +137,9 @@ function track(now){
    x:Math.max(-32,Math.min(32,(f.yaw-baseline.yaw)*170))*(mirror?-1:1),
    y:Math.max(-15,Math.min(15,(f.pitch-baseline.pitch)*90)),
    roll:(f.angle-baseline.angle)*(mirror?-1:1),
+   headX:Math.max(-.45,Math.min(.45,(f.cx-baseline.cx)/baseline.dist))*(mirror?-1:1),
+   headY:Math.max(-.4,Math.min(.4,(f.cy-baseline.cy)/baseline.dist)),
+   headScale:Math.max(-.2,Math.min(.2,f.dist/baseline.dist-1)),
    blink:((blend.eyeBlinkLeft||0)+(blend.eyeBlinkRight||0))/2*strength,
    mouth:(blend.jawOpen||0)*strength,
    smile:((blend.mouthSmileLeft||0)+(blend.mouthSmileRight||0))/2*strength
@@ -174,6 +177,22 @@ function triangulate(points){
  }
  return ts.filter(t=>t.v.every(i=>i<n)).map(t=>t.v);
 }
+// Extend the face mesh into the hair and nearby background so the head can move as a unit.
+function headMesh(face,width,height){
+ const xy=face.slice(), count=xy.length, a=xy[33],b=xy[263];
+ const d=Math.hypot(b.x-a.x,b.y-a.y)||1, ux=(b.x-a.x)/d,uy=(b.y-a.y)/d;
+ const center={x:(a.x+b.x)/2-uy*d*.12,y:(a.y+b.y)/2+ux*d*.12};
+ for(const radius of [1.05,1.55,1.9]){
+  for(let i=0;i<40;i++){
+   const t=i*Math.PI*2/40, x=Math.cos(t)*d*.95*radius,y=Math.sin(t)*d*1.4*radius;
+   const p={x:Math.max(0,Math.min(width,center.x+x*ux-y*uy)),y:Math.max(0,Math.min(height,center.y+x*uy+y*ux))};
+   if(!xy.some(q=>Math.hypot(q.x-p.x,q.y-p.y)<2))xy.push(p);
+  }
+ }
+ for(const p of [{x:0,y:0},{x:width,y:0},{x:width,y:height},{x:0,y:height}])
+  if(!xy.some(q=>Math.hypot(q.x-p.x,q.y-p.y)<2))xy.push(p);
+ return {xy,faceCount:count};
+}
 $('#portrait').onchange=async e=>{
  const file=e.target.files[0];if(!file)return;
  busy=true;toast('Loading portrait model…');
@@ -187,13 +206,14 @@ $('#portrait').onchange=async e=>{
    const resized=document.createElement('canvas');
    resized.width=Math.round(image.width*ratio);resized.height=Math.round(image.height*ratio);
    resized.getContext('2d').drawImage(image,0,0,resized.width,resized.height);
-   const xy=pts.map(p=>({x:p.x*resized.width,y:p.y*resized.height}));
+   const face=pts.map(p=>({x:p.x*resized.width,y:p.y*resized.height}));
+   const {xy,faceCount}=headMesh(face,resized.width,resized.height);
    const backdrop=document.createElement('canvas');backdrop.width=960;backdrop.height=540;
    const bg=backdrop.getContext('2d'), cover=Math.max(1000/resized.width,580/resized.height);
    bg.fillStyle='#17121e';bg.fillRect(0,0,960,540);bg.filter='blur(22px)';
    bg.drawImage(resized,(960-resized.width*cover)/2,(540-resized.height*cover)/2,resized.width*cover,resized.height*cover);
    bg.filter='none';bg.fillStyle='rgba(18,14,28,.28)';bg.fillRect(0,0,960,540);
-   portrait={image:resized,backdrop,xy,triangles:triangulate(xy),blend:{}};
+   portrait={image:resized,backdrop,xy,faceCount,triangles:triangulate(xy),blend:{}};
    selectAvatar('portrait');$('#portraitHint').textContent='Portrait loaded. Enable the camera to animate it.';
    toast('Portrait loaded');
  }catch(err){toast(err.message==='No face found in portrait'?'No face found. Try a clear, front-facing portrait.':'Portrait model could not load. Check your internet connection.')}
