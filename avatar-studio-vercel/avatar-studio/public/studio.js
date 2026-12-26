@@ -1,7 +1,7 @@
 import {randomId,publish} from './rtc.js';
 import {drawRetargeted} from './portrait-warp.js';
 import {startCloudRenderer} from './cloud-render.js';
-import {startVidu} from './vidu-render.mjs';
+import {startGpu} from './gpu-render.mjs';
 import {faceMetrics,NeutralCalibrator,normalizeBlendshapes,smoothPose,smoothBlends,fuseJaw} from './portrait-tracking.js';
 const $=s=>document.querySelector(s);
 const icons={
@@ -26,27 +26,32 @@ let frameCount=0, fpsTime=performance.now(), toastTimer;
 function resetCalibration(){calibration=new NeutralCalibrator(14);if(portrait)portrait.blend={};lastTrack=0;lostSince=0}
 let dirty=true,lastDraw=0,wakeLock=null;
 let stopCloud=null, cloudFrame=null, cloudStarting=false;
-let viduStop=null,viduVideo=null,viduActive=false;
-function closeVidu(){
- const stop=viduStop;viduStop=null;viduActive=false;viduVideo=null;
- if(stop)stop();
- $('#viduBtn').textContent='Start AI reference video';
- $('#cameraBtn').disabled=false;$('#cloudBtn').disabled=false;dirty=true;
+let stopGpu=null,gpuStarting=false,gpuGeneration=0;
+function closeGpu(){
+ gpuGeneration++;
+ if(stopGpu){
+   const stop=stopGpu;stopGpu=null;stop();
+   if(cloudFrame)cloudFrame.close();cloudFrame=null;
+ }
+ $('#gpuBtn').textContent='Start self-hosted AI';dirty=true;
 }
-$('#viduBtn').onclick=()=>{
- if(viduActive){closeVidu();$('#viduStatus').textContent='AI video stopped';return}
- if(!portrait||avatar!=='portrait'){toast('Upload and select a reference portrait first.');return}
- const code=$('#viduCode').value;
- if(!code){toast('Enter the studio access code.');return}
- stopCamera();
- viduActive=true;$('#cameraBtn').disabled=true;$('#cloudBtn').disabled=true;
- $('#viduBtn').textContent='Stop AI reference video';
- viduStop=startVidu(portrait.image,code,{
-   status:msg=>$('#viduStatus').textContent=msg,
-   onVideo:video=>{viduVideo=video;dirty=true},
-   onEnd:()=>closeVidu()
- });
- $('#viduCode').value='';dirty=true;
+$('#gpuBtn').onclick=async()=>{
+ if(stopGpu||gpuStarting){closeGpu();$('#gpuStatus').textContent='Self-hosted AI stopped';return}
+ if(!stream||!portrait||avatar!=='portrait'){toast('Enable the camera and select your reference photo first.');return}
+ if(stopCloud){closeCloud();$('#cloudStatus').textContent='Local 2D rendering'}
+ const code=$('#gpuCode').value;if(!code){toast('Enter the studio access code.');return}
+ const generation=++gpuGeneration;gpuStarting=true;
+ $('#gpuBtn').textContent='Stop self-hosted AI';
+ try{
+   const stop=await startGpu(portrait.image,video,code,{
+     status:msg=>$('#gpuStatus').textContent=msg,
+     onFrame:frame=>{if(cloudFrame)cloudFrame.close();cloudFrame=frame},
+     onEnd:()=>closeGpu()
+   });
+   if(generation!==gpuGeneration||!stream){stop();return}
+   stopGpu=stop;$('#gpuCode').value='';
+ }catch(e){$('#gpuStatus').textContent=e.message;toast(e.message);closeGpu()}
+ finally{gpuStarting=false}
 };
 function closeCloud(){
  if(stopCloud)stopCloud();stopCloud=null;
@@ -54,6 +59,7 @@ function closeCloud(){
  $('#cloudBtn').textContent='Start cloud rendering';dirty=true;
 }
 $('#cloudBtn').onclick=async()=>{
+ if(stopGpu||gpuStarting){toast('Stop self-hosted AI first.');return}
  if(stopCloud){closeCloud();$('#cloudStatus').textContent='Local 2D rendering';return}
  if(cloudStarting)return;
  if(!stream||!portrait||avatar!=='portrait'){toast('Enable the camera and select your uploaded portrait first.');return}
@@ -107,7 +113,7 @@ range('#smoothing','#smoothVal');range('#expression','#exprVal');
 $('#mirror').onclick=()=>{mirror=!mirror;$('#mirror').classList.toggle('on',mirror);$('#mirror').setAttribute('aria-checked',String(mirror));video.style.transform=mirror?'scaleX(-1)':'none';resetCalibration()};
 $('#calibrate').onclick=()=>{resetCalibration();toast(stream?'Hold a neutral expression to re-center.':'Enable the camera to re-center.')};
 function selectAvatar(name){
- if(name!=='portrait'&&viduActive){closeVidu();$('#viduStatus').textContent='AI video stopped'}
+ if(name!=='portrait'&&(stopGpu||gpuStarting))closeGpu();
  if(name!=='portrait'&&stopCloud){closeCloud();$('#cloudStatus').textContent='Local 2D rendering'}
  avatar=name;dirty=true;
  document.querySelectorAll('[data-avatar]').forEach(b=>b.classList.toggle('selected',b.dataset.avatar===name));
@@ -144,6 +150,7 @@ function setCameraUI(on){
  $('#sceneStatus').innerHTML='<i></i> '+(on?'Camera on':'Preview');
 }
 function stopCamera(){
+ if(stopGpu||gpuStarting)closeGpu();
  if(stopCloud){closeCloud();$('#cloudStatus').textContent='Local 2D rendering'}
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;calibration=null;lastVideo=-1;lastTrack=0;lostSince=0;setCameraUI(false);
  pose={...POSE_ZERO};if(portrait)portrait.blend={};
@@ -258,7 +265,7 @@ function headMesh(face,width,height){
 }
 $('#portrait').onchange=async e=>{
  const file=e.target.files[0];if(!file)return;
- if(viduActive){closeVidu();$('#viduStatus').textContent='AI video stopped'}
+ if(stopGpu||gpuStarting)closeGpu();
  if(stopCloud){closeCloud();$('#cloudStatus').textContent='Local 2D rendering'}
  busy=true;toast('Loading portrait model…');
  try{
@@ -287,25 +294,14 @@ $('#portrait').onchange=async e=>{
 function drawFrame(now){
  if(now-lastDraw<33)return;
  lastDraw=now;
- if(!stopCloud&&!viduActive)try{track(now)}catch(e){console.warn('Tracking frame skipped',e)}
- if(stream||dirty||stopOutput||viduActive){
-   if(viduActive){
-     ctx.fillStyle='#111016';ctx.fillRect(0,0,960,540);
-     if(viduVideo&&viduVideo.readyState>=2&&viduVideo.videoWidth){
-       const s=Math.min(960/viduVideo.videoWidth,540/viduVideo.videoHeight);
-       const w=viduVideo.videoWidth*s,h=viduVideo.videoHeight*s;
-       ctx.drawImage(viduVideo,(960-w)/2,(540-h)/2,w,h);
-     }else{
-       ctx.fillStyle='#aaa5b7';ctx.font='20px system-ui';ctx.textAlign='center';
-       ctx.fillText('Waiting for AI video',480,270);
-     }
-   }
-   else if(avatar==='portrait'&&portrait&&cloudFrame){
+ if(!stopCloud&&!stopGpu)try{track(now)}catch(e){console.warn('Tracking frame skipped',e)}
+ if(stream||dirty||stopOutput){
+   if(avatar==='portrait'&&portrait&&cloudFrame){
      ctx.drawImage(portrait.backdrop,0,0);
      const s=Math.min(960/cloudFrame.width,540/cloudFrame.height);
      ctx.drawImage(cloudFrame,(960-cloudFrame.width*s)/2,(540-cloudFrame.height*s)/2,cloudFrame.width*s,cloudFrame.height*s);
    }
-   else if(avatar==='portrait'&&portrait&&stopCloud){
+   else if(avatar==='portrait'&&portrait&&(stopCloud||stopGpu)){
      ctx.drawImage(portrait.backdrop,0,0);
      const s=Math.min(960/portrait.image.width,540/portrait.image.height);
      ctx.drawImage(portrait.image,(960-portrait.image.width*s)/2,(540-portrait.image.height*s)/2,portrait.image.width*s,portrait.image.height*s);
@@ -320,5 +316,5 @@ function drawFrame(now){
 function render(now){drawFrame(now);requestAnimationFrame(render)}
 // Browsers may suspend animation callbacks when the studio tab is hidden.
 setInterval(()=>{if(document.hidden&&stopOutput)drawFrame(performance.now())},100);
-window.addEventListener('pagehide',()=>{closeVidu();stopCamera();closeCloud();if(stopOutput)stopOutput()});
+window.addEventListener('pagehide',()=>{closeGpu();stopCamera();closeCloud();if(stopOutput)stopOutput()});
 requestAnimationFrame(render);
