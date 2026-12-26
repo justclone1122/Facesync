@@ -1,6 +1,7 @@
 import {randomId,publish} from './rtc.js';
 import {drawRetargeted} from './portrait-warp.js';
 import {startCloudRenderer} from './cloud-render.js';
+import {faceMetrics,NeutralCalibrator,normalizeBlendshapes,smoothPose,smoothBlends,fuseJaw} from './portrait-tracking.js';
 const $=s=>document.querySelector(s);
 const icons={
  studio:'<rect x="3" y="4" width="18" height="14" rx="3"/><path d="M8 21h8M12 18v3M8 9l3 3 5-5"/>',
@@ -18,8 +19,10 @@ const icons={
 document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+icons[el.dataset.icon]+'</svg>');
 const canvas=$('#scene'), ctx=canvas.getContext('2d'), video=$('#video');
 let avatar='nova', stream=null, tracker=null, trackerPromise=null, portrait=null, busy=false;
-let pose={x:0,y:0,roll:0,headX:0,headY:0,headScale:0,blink:0,mouth:0,smile:0}, baseline=null, lastVideo=-1, mirror=true;
+const POSE_ZERO={x:0,y:0,roll:0,headX:0,headY:0,headScale:0,blink:0,mouth:0,smile:0,gazeX:0,gazeY:0};
+let pose={...POSE_ZERO}, calibration=null, lastVideo=-1, lastTrack=0, lostSince=0, mirror=true;
 let frameCount=0, fpsTime=performance.now(), toastTimer;
+function resetCalibration(){calibration=new NeutralCalibrator(14);if(portrait)portrait.blend={};lastTrack=0;lostSince=0}
 let dirty=true,lastDraw=0,wakeLock=null;
 let stopCloud=null, cloudFrame=null, cloudStarting=false;
 function closeCloud(){
@@ -78,8 +81,8 @@ document.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>{
 });
 function range(id,out){const el=$(id), update=()=>{ $(out).textContent=el.value+'%';el.style.setProperty('--fill',100*(el.value-el.min)/(el.max-el.min)+'%')};el.oninput=update;update()}
 range('#smoothing','#smoothVal');range('#expression','#exprVal');
-$('#mirror').onclick=()=>{mirror=!mirror;$('#mirror').classList.toggle('on',mirror);$('#mirror').setAttribute('aria-checked',String(mirror));video.style.transform=mirror?'scaleX(-1)':'none';baseline=null};
-$('#calibrate').onclick=()=>{baseline=null;if(portrait)portrait.blend={};toast(stream?'Hold a neutral expression to re-center.':'Enable the camera to re-center.')};
+$('#mirror').onclick=()=>{mirror=!mirror;$('#mirror').classList.toggle('on',mirror);$('#mirror').setAttribute('aria-checked',String(mirror));video.style.transform=mirror?'scaleX(-1)':'none';resetCalibration()};
+$('#calibrate').onclick=()=>{resetCalibration();toast(stream?'Hold a neutral expression to re-center.':'Enable the camera to re-center.')};
 function selectAvatar(name){
  if(name!=='portrait'&&stopCloud){closeCloud();$('#cloudStatus').textContent='Local 2D rendering'}
  avatar=name;dirty=true;
@@ -98,10 +101,14 @@ async function getTracker(){
  if(!trackerPromise)trackerPromise=(async()=>{
    const vision=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs');
    const files=await vision.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm');
-   tracker=await vision.FaceLandmarker.createFromOptions(files,{
-     baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'},
-     runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true
-   });return tracker;
+   const options=delegate=>({
+     baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate},
+     runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true,
+     minFaceDetectionConfidence:.5,minFacePresenceConfidence:.5,minTrackingConfidence:.5
+   });
+   try{tracker=await vision.FaceLandmarker.createFromOptions(files,options('GPU'))}
+   catch{tracker=await vision.FaceLandmarker.createFromOptions(files,options('CPU'))}
+   return tracker;
  })().catch(e=>{trackerPromise=null;throw e});
  return trackerPromise;
 }
@@ -114,8 +121,8 @@ function setCameraUI(on){
 }
 function stopCamera(){
  if(stopCloud){closeCloud();$('#cloudStatus').textContent='Local 2D rendering'}
- if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;baseline=null;lastVideo=-1;setCameraUI(false);
- pose={x:0,y:0,roll:0,headX:0,headY:0,headScale:0,blink:0,mouth:0,smile:0};if(portrait)portrait.blend={};
+ if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;calibration=null;lastVideo=-1;lastTrack=0;lostSince=0;setCameraUI(false);
+ pose={...POSE_ZERO};if(portrait)portrait.blend={};
  dirty=true;if(wakeLock){wakeLock.release().catch(()=>{});wakeLock=null}
 }
 $('#cameraBtn').onclick=async()=>{
@@ -127,54 +134,62 @@ $('#cameraBtn').onclick=async()=>{
    video.srcObject=stream;video.style.transform=mirror?'scaleX(-1)':'none';await video.play();setCameraUI(true);
    keepAwake();
    $('#fps').textContent='Loading tracker…';
-   await getTracker();baseline=null;
+   await getTracker();resetCalibration();
  }catch(e){
    if(!stream)toast('Camera access was unavailable. Check your browser permissions.');
    else {toast('Face model could not load. Check your internet connection.');stopCamera()}
  }finally{btn.disabled=false}
 };
-function faceFrame(points,aspect=1){
- points=points.map(p=>({x:p.x*aspect,y:p.y}));
- const a=points[33], b=points[263], n=points[1];
- const dx=b.x-a.x,dy=b.y-a.y,dist=Math.hypot(dx,dy)||1,angle=Math.atan2(dy,dx);
- const cx=(a.x+b.x)/2,cy=(a.y+b.y)/2,co=Math.cos(angle),si=Math.sin(angle);
- return {dist,angle,cx,cy,yaw:((n.x-cx)*co+(n.y-cy)*si)/dist,
-   pitch:(-(n.x-cx)*si+(n.y-cy)*co)/dist};
-}
 function track(now){
  if(!stream||!tracker||busy||video.readyState<2||video.currentTime===lastVideo)return;
  lastVideo=video.currentTime;
+ const dt=lastTrack?Math.min(.12,Math.max(.008,(now-lastTrack)/1000)):1/30;
+ lastTrack=now;
  const result=tracker.detectForVideo(video,now), pts=result.faceLandmarks?.[0];
+ const smoothing=Number($('#smoothing').value)/100;
  if(!pts){
-   baseline=null;
-   if(portrait&&portrait.blend)for(const key in portrait.blend)portrait.blend[key]*=.8;
-   for(const key in pose)pose[key]*=.85;
+   if(!lostSince)lostSince=now;
+   if(now-lostSince>1400&&calibration?.geo){calibration.reset();for(const key in pose)pose[key]=0}
+   smoothPose(pose,POSE_ZERO,dt,smoothing);
+   if(portrait?.blend){
+     const zero={};for(const key in portrait.blend)zero[key]=0;
+     smoothBlends(portrait.blend,zero,dt,smoothing);
+   }
    $('#sceneStatus').innerHTML='<i></i> Face not detected';
    return;
  }
+ lostSince=0;
  $('#sceneStatus').innerHTML='<i></i> Tracking face';
- const f=faceFrame(pts,video.videoWidth/video.videoHeight||1);
- if(!baseline)baseline=f;
- const blend=Object.fromEntries((result.faceBlendshapes?.[0]?.categories||[]).map(c=>[c.categoryName,c.score]));
+ const metrics=faceMetrics(pts,video.videoWidth/video.videoHeight||1);
+ if(!metrics)return;
+ const raw=Object.fromEntries((result.faceBlendshapes?.[0]?.categories||[]).map(c=>[c.categoryName,c.score]));
+ if(!calibration)calibration=new NeutralCalibrator(14);
+ calibration.observe(metrics,raw);
  const strength=Number($('#expression').value)/100;
+ const nb=normalizeBlendshapes(raw,calibration.blend);
+ nb.jawOpen=fuseJaw(nb,metrics,calibration);
+ const base=calibration.geo, dir=mirror?-1:1;
+ let gazeX=0, gazeY=0;
+ if(metrics.hasIris){
+   gazeX=Math.max(-.32,Math.min(.32,(metrics.gaze.x-calibration.gaze.x)*1.15));
+   gazeY=Math.max(-.32,Math.min(.32,(metrics.gaze.y-calibration.gaze.y)*1.05));
+ }
  const target={
-   x:Math.max(-32,Math.min(32,(f.yaw-baseline.yaw)*170))*(mirror?-1:1),
-   y:Math.max(-15,Math.min(15,(f.pitch-baseline.pitch)*90)),
-   roll:(f.angle-baseline.angle)*(mirror?-1:1),
-   headX:Math.max(-.45,Math.min(.45,(f.cx-baseline.cx)/baseline.dist))*(mirror?-1:1),
-   headY:Math.max(-.4,Math.min(.4,(f.cy-baseline.cy)/baseline.dist)),
-   headScale:Math.max(-.2,Math.min(.2,f.dist/baseline.dist-1)),
-   blink:((blend.eyeBlinkLeft||0)+(blend.eyeBlinkRight||0))/2*strength,
-   mouth:(blend.jawOpen||0)*strength,
-   smile:((blend.mouthSmileLeft||0)+(blend.mouthSmileRight||0))/2*strength
+   x:Math.max(-32,Math.min(32,(metrics.yaw-base.yaw)*170))*dir,
+   y:Math.max(-15,Math.min(15,(metrics.pitch-base.pitch)*90)),
+   roll:(metrics.angle-base.angle)*dir,
+   headX:Math.max(-.45,Math.min(.45,(metrics.cx-base.cx)/base.dist))*dir,
+   headY:Math.max(-.4,Math.min(.4,(metrics.cy-base.cy)/base.dist)),
+   headScale:Math.max(-.2,Math.min(.2,metrics.dist/base.dist-1)),
+   blink:((nb.eyeBlinkLeft||0)+(nb.eyeBlinkRight||0))/2*strength,
+   mouth:(nb.jawOpen||0)*strength,
+   smile:((nb.mouthSmileLeft||0)+(nb.mouthSmileRight||0))/2*strength,
+   gazeX, gazeY
  };
- const k=1-Number($('#smoothing').value)/100*.88;
- for(const key in target)pose[key]+=(target[key]-pose[key])*k;
+ smoothPose(pose,target,dt,smoothing);
  if(portrait){
    portrait.blend ||= {};
-   for(const [key,value] of Object.entries(blend)){
-     portrait.blend[key]=(portrait.blend[key]||0)+(value-(portrait.blend[key]||0))*k;
-   }
+   smoothBlends(portrait.blend,nb,dt,smoothing);
  }
 }
 // Delaunay triangulation of the uploaded portrait's facial landmarks.
@@ -209,11 +224,11 @@ function headMesh(face,width,height){
  for(const radius of [1.05,1.55,1.9]){
   for(let i=0;i<40;i++){
    const t=i*Math.PI*2/40, x=Math.cos(t)*d*.95*radius,y=Math.sin(t)*d*1.4*radius;
-   const p={x:Math.max(0,Math.min(width,center.x+x*ux-y*uy)),y:Math.max(0,Math.min(height,center.y+x*uy+y*ux))};
+   const p={x:Math.max(0,Math.min(width,center.x+x*ux-y*uy)),y:Math.max(0,Math.min(height,center.y+x*uy+y*ux)),z:0};
    if(!xy.some(q=>Math.hypot(q.x-p.x,q.y-p.y)<2))xy.push(p);
   }
  }
- for(const p of [{x:0,y:0},{x:width,y:0},{x:width,y:height},{x:0,y:height}])
+ for(const p of [{x:0,y:0,z:0},{x:width,y:0,z:0},{x:width,y:height,z:0},{x:0,y:height,z:0}])
   if(!xy.some(q=>Math.hypot(q.x-p.x,q.y-p.y)<2))xy.push(p);
  return {xy,faceCount:count};
 }
@@ -231,7 +246,7 @@ $('#portrait').onchange=async e=>{
    const resized=document.createElement('canvas');
    resized.width=Math.round(image.width*ratio);resized.height=Math.round(image.height*ratio);
    resized.getContext('2d').drawImage(image,0,0,resized.width,resized.height);
-   const face=pts.map(p=>({x:p.x*resized.width,y:p.y*resized.height}));
+   const face=pts.map(p=>({x:p.x*resized.width,y:p.y*resized.height,z:(p.z||0)*resized.width}));
    const {xy,faceCount}=headMesh(face,resized.width,resized.height);
    const backdrop=document.createElement('canvas');backdrop.width=960;backdrop.height=540;
    const bg=backdrop.getContext('2d'), cover=Math.max(1000/resized.width,580/resized.height);
