@@ -31,6 +31,7 @@
 <aside class="right">
 <section class="panel source"><div class="sectiontitle"><span class="iconbox" data-icon="camera"></span><div><h2>Camera input</h2><small>Face tracking source</small></div></div>
 <div class="camera" id="cameraBox"><video id="video" autoplay muted playsinline></video><div class="cameraempty" id="cameraEmpty"><span class="camcircle" data-icon="camera"></span><b>Camera is off</b><small>Enable your webcam to animate</small></div><span class="camstate" id="camState"><i></i> OFF</span></div>
+<div id="viduPreview" hidden style="width:100%;height:160px;overflow:hidden;border-radius:10px"></div>
 <button class="primary" id="cameraBtn"><span data-icon="camera"></span> Enable camera</button><div class="sourcehint"><span data-icon="info"></span> Camera access stays in your browser.</div>
 </section>
 <section class="panel controls"><div class="sectiontitle"><span class="iconbox" data-icon="sliders"></span><div><h2>Performance</h2><small>Animation controls</small></div></div>
@@ -38,6 +39,13 @@
 <div class="control"><div><label for="expression">Expression strength</label><output id="exprVal">100%</output></div><input id="expression" type="range" min="0" max="150" value="100"></div>
 <div class="toggleline"><div><b>Mirror camera</b><small>Match your selfie view</small></div><button class="switch on" id="mirror" role="switch" aria-checked="true" aria-label="Mirror camera"></button></div>
 <button class="textbutton calibrate" id="calibrate">Re-center face</button>
+<div class="cloudcontrol">
+<b>AI reference video</b>
+<small>Generate a moving person from your uploaded photo and camera performance using Vidu. Camera and photo are sent to Vidu when started. Usage may be billed.</small>
+<input id="viduCode" type="password" placeholder="Studio access code" autocomplete="off" aria-label="AI studio access code">
+<button class="primary" id="viduBtn">Start AI reference video</button>
+<small id="viduStatus" role="status">Requires Vidu API setup</small>
+</div>
 <div class="cloudcontrol">
 <b>Cloud AI rendering</b><small>Send your portrait and camera frames to your GPU service for neural animation.</small>
 <input id="renderCode" type="password" placeholder="Renderer access code" autocomplete="off" aria-label="Renderer access code">
