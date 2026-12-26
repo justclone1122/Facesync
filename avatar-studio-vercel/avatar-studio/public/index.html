@@ -32,7 +32,7 @@
 <section class="panel source"><div class="sectiontitle"><span class="iconbox" data-icon="camera"></span><div><h2>Camera input</h2><small>Face tracking source</small></div></div>
 <div class="camera" id="cameraBox"><video id="video" autoplay muted playsinline></video><div class="cameraempty" id="cameraEmpty"><span class="camcircle" data-icon="camera"></span><b>Camera is off</b><small>Enable your webcam to animate</small></div><span class="camstate" id="camState"><i></i> OFF</span></div>
 <div id="viduPreview" hidden style="width:100%;height:160px;overflow:hidden;border-radius:10px"></div>
-<button class="primary" id="cameraBtn"><span data-icon="camera"></span> Enable camera</button><div class="sourcehint"><span data-icon="info"></span> Camera access stays in your browser.</div>
+<button class="primary" id="cameraBtn"><span data-icon="camera"></span> Enable camera</button><div class="sourcehint"><span data-icon="info"></span> Local tracking stays in your browser. AI video sends your camera to Vidu.</div>
 </section>
 <section class="panel controls"><div class="sectiontitle"><span class="iconbox" data-icon="sliders"></span><div><h2>Performance</h2><small>Animation controls</small></div></div>
 <div class="control"><div><label for="smoothing">Smoothing</label><output id="smoothVal">55%</output></div><input id="smoothing" type="range" min="0" max="95" value="55"></div>
@@ -60,7 +60,7 @@
 </aside></div>
 <footer><span>●</span> Mimic Studio <em> / </em> Live workspace</footer>
 </main></div>
-<dialog id="helpDialog"><h2>Studio guide</h2><p>Enable your camera and allow browser access. Choose a character or upload a front-facing portrait. Face tracking requires an internet connection to load the model.</p><p>Start the OBS stream, then copy the output URL into an OBS Browser source. Set its size to 960 × 540. Keep this studio tab open while streaming.</p><button class="primary" id="closeHelp">Got it</button></dialog>
+<dialog id="helpDialog"><h2>Studio guide</h2><p>For AI reference video, upload a clear photo showing the head, torso and arms. With Vidu configured, enter the studio access code and start AI reference video. Allow camera access. The photo and camera are sent to Vidu and usage may be billed. Local face tracking remains available separately.</p><p>Start the OBS stream, then copy the output URL into an OBS Browser source. Set its size to 960 × 540. Keep this studio tab open while streaming.</p><button class="primary" id="closeHelp">Got it</button></dialog>
 <div class="toast" id="toast" role="status"></div>
 <script src="/art.js"></script><script type="module" src="/studio.js"></script>
 </body></html>
